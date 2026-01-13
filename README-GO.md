@@ -240,14 +240,7 @@ graph TB
 
 ### Quick Navigation Guide
 
-**For new contributors, start here:**
-
-1. **Understanding the overall flow**: Start with the **High-Level Component Diagram** to see the layers
-2. **Understanding execution**: Check the **Data Flow Architecture** to see what happens when kafkatop runs
-3. **Understanding library usage**: Review the **Kafka Client Responsibility Map** to see kafka-go vs franz-go division
-4. **Understanding implementation**: Dive into **Component Interaction Details** to see file-level structure
-
-**Key files to read in order:**
+**Key files:**
 1. `main.go` - Entry point and CLI setup
 2. `internal/kafka/admin.go` - Kafka client wrapper (most important file)
 3. `internal/kafka/lag.go` - Lag calculation logic
