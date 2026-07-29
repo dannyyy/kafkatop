@@ -86,6 +86,34 @@ kafkatop --topicinfo-parts
 
 # Usage
 
+## Authentication (SASL / TLS)
+
+`kafkatop` supports SASL PLAIN and SCRAM authentication, optionally over TLS:
+
+```
+# SASL_SSL with SCRAM-SHA-512
+kafkatop --kafka-broker broker:9093 --tls \
+         --sasl-mechanism scram-sha-512 --sasl-username myuser --sasl-password mypass
+
+# SASL_PLAINTEXT with PLAIN
+kafkatop --kafka-broker broker:9092 --sasl-mechanism plain --sasl-username myuser --sasl-password mypass
+
+# TLS-only listener (no SASL), custom CA
+kafkatop --kafka-broker broker:9093 --tls --tls-ca-file /etc/kafka/ca.pem
+
+# Keep credentials out of the process list / shell history:
+export KAFKATOP_SASL_MECHANISM=scram-sha-512
+export KAFKATOP_SASL_USERNAME=myuser
+export KAFKATOP_SASL_PASSWORD=mypass
+kafkatop --kafka-broker broker:9093 --tls
+```
+
+Notes:
+- Use `--tls` together with the SASL flags for `SASL_SSL` listeners; SASL flags alone target `SASL_PLAINTEXT`.
+- `--tls-skip-verify` disables certificate verification; useful with self-signed certificates or when
+  port-forwarding (e.g. combined with `--use-initial-broker-only`, where the certificate hostname
+  will not match the address you connect to).
+
 ## Command Line Options
 
 ```
@@ -114,6 +142,12 @@ Usage of ./kafkatop:
     	Refresh count before exiting (-1 for infinite) (default 15)
   -poll-period int
     	Poll interval (sec) for rate calculations (default 5)
+  -sasl-mechanism string
+    	SASL mechanism: plain, scram-sha-256, or scram-sha-512 (env: KAFKATOP_SASL_MECHANISM)
+  -sasl-password string
+    	SASL password (prefer env KAFKATOP_SASL_PASSWORD to keep it out of the process list)
+  -sasl-username string
+    	SASL username (env: KAFKATOP_SASL_USERNAME)
   -status
     	Report health as JSON and exit
   -summary
@@ -122,6 +156,12 @@ Usage of ./kafkatop:
     	Display consumer groups, states, topics, partitions, and lags summary in JSON and exit
   -text
     	Disable rich text and color
+  -tls
+    	Enable TLS (combine with SASL flags for SASL_SSL listeners)
+  -tls-ca-file string
+    	Path to PEM file with CA certificate(s) for TLS verification
+  -tls-skip-verify
+    	Skip TLS certificate verification (self-signed certs, port forwarding)
   -timing
     	Show timing/profiling information for lag calculation and exit
   -topicinfo

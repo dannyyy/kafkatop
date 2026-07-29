@@ -125,6 +125,12 @@ type Params struct {
 	UseInitialBrokerOnly     bool              // Use only initial broker address, ignore advertised addresses (for port forwarding)
 	DNSMap                   map[string]string // Custom DNS mappings: hostname -> IP address
 	Debug                    bool              // Enable debug output
+	SASLMechanism            string            // SASL mechanism: "" (disabled), "plain", "scram-sha-256", "scram-sha-512"
+	SASLUsername             string            // SASL username
+	SASLPassword             string            // SASL password
+	TLSEnabled               bool              // Enable TLS
+	TLSSkipVerify            bool              // Skip TLS certificate verification
+	TLSCAFile                string            // Path to PEM file with CA certificate(s)
 }
 
 // ClusterInfo represents Kafka cluster information
