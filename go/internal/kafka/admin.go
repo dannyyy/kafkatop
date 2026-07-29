@@ -25,6 +25,7 @@ type AdminClient struct {
 	clientPool           chan *kafka.Client // Pool of clients for parallel operations
 	franzClient          *kgo.Client        // franz-go client for DescribeConfigs API
 	franzAdmin           *kadm.Client       // franz-go admin client
+	dialer               *kafka.Dialer      // Dialer with SASL/TLS settings for raw connections
 	useInitialBrokerOnly bool               // If true, force all operations to use initial broker
 	debug                bool               // Enable debug output
 }
@@ -68,14 +69,33 @@ func (r *dnsMapResolver) LookupBrokerIPAddr(ctx context.Context, broker kafka.Br
 // because coordinators may not be accessible through the port-forwarded broker.
 // When dnsMap is provided, custom DNS resolution is used to map hostnames to IPs.
 // When debug is true, debug output is printed to stderr.
-func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]string, debug bool) (*AdminClient, error) {
+// When auth is provided, SASL authentication and/or TLS are used for all connections.
+func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]string, debug bool, auth *AuthConfig) (*AdminClient, error) {
 	// Add default port if not specified
 	if matched, _ := regexp.MatchString(`:\d+$`, broker); !matched {
 		broker = broker + ":9092"
 	}
 
+	// Build TLS configuration and SASL mechanisms from auth settings
+	tlsCfg, err := auth.tlsConfig()
+	if err != nil {
+		return nil, err
+	}
+	segMechanism, err := auth.segmentioMechanism()
+	if err != nil {
+		return nil, err
+	}
+
+	// Dialer used for raw connections (metadata, partitions, cluster info)
+	dialer := &kafka.Dialer{
+		Timeout:       10 * time.Second,
+		DualStack:     true,
+		TLS:           tlsCfg,
+		SASLMechanism: segMechanism,
+	}
+
 	// Test connection
-	conn, err := kafka.Dial("tcp", broker)
+	conn, err := dialer.Dial("tcp", broker)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to broker %s: %w", broker, err)
 	}
@@ -122,6 +142,8 @@ func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]
 			IdleTimeout:    30 * time.Second,
 			MetadataTTL:    0,   // Disable metadata caching to ensure fresh data
 			MetadataTopics: nil, // nil/empty means get metadata for all topics
+			TLS:            tlsCfg,
+			SASL:           segMechanism,
 		}
 		if customResolver != nil {
 			customTransport.Resolver = customResolver
@@ -133,7 +155,10 @@ func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]
 			Transport: customTransport,
 		}
 	} else {
-		transport := &kafka.Transport{}
+		transport := &kafka.Transport{
+			TLS:  tlsCfg,
+			SASL: segMechanism,
+		}
 		if customResolver != nil {
 			transport.Resolver = customResolver
 		}
@@ -150,8 +175,25 @@ func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]
 		kgo.RequestTimeoutOverhead(10 * time.Second),
 	}
 
+	// Add SASL authentication if configured
+	franzSASL, err := auth.franzSASLOpt()
+	if err != nil {
+		return nil, err
+	}
+	if franzSASL != nil {
+		franzOpts = append(franzOpts, franzSASL)
+	}
+
+	// When no custom dialer is needed, let franz-go handle TLS itself.
+	// The custom dialer paths below wrap TLS manually since kgo.DialTLSConfig
+	// is ignored once kgo.Dialer is set.
+	usesCustomDialer := useInitialBrokerOnly || len(dnsMap) > 0
+	if tlsCfg != nil && !usesCustomDialer {
+		franzOpts = append(franzOpts, kgo.DialTLSConfig(tlsCfg))
+	}
+
 	// Create custom dialer for franz-go that handles DNS mapping and/or initial broker only
-	if useInitialBrokerOnly || len(dnsMap) > 0 {
+	if usesCustomDialer {
 		brokerHost := broker
 		brokerPort := "9092"
 		if idx := strings.LastIndex(broker, ":"); idx >= 0 {
@@ -160,9 +202,16 @@ func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]
 		}
 
 		franzOpts = append(franzOpts, kgo.Dialer(func(ctx context.Context, network, address string) (net.Conn, error) {
+			// Remember the logical address for TLS SNI/verification before rewriting
+			logicalAddress := address
+
 			if useInitialBrokerOnly {
 				// Always connect to the initial broker
-				return (&net.Dialer{}).DialContext(ctx, network, brokerHost+":"+brokerPort)
+				rawConn, err := (&net.Dialer{}).DialContext(ctx, network, brokerHost+":"+brokerPort)
+				if err != nil {
+					return nil, err
+				}
+				return auth.wrapTLS(ctx, rawConn, logicalAddress, tlsCfg)
 			}
 
 			// Use DNS mapping if available (only when not using initial broker only)
@@ -177,7 +226,11 @@ func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]
 				}
 			}
 
-			return (&net.Dialer{}).DialContext(ctx, network, address)
+			rawConn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return auth.wrapTLS(ctx, rawConn, logicalAddress, tlsCfg)
 		}))
 	}
 
@@ -200,6 +253,7 @@ func NewAdminClient(broker string, useInitialBrokerOnly bool, dnsMap map[string]
 		clientPool:           nil, // No longer using a pool
 		franzClient:          franzClient,
 		franzAdmin:           franzAdmin,
+		dialer:               dialer,
 		useInitialBrokerOnly: useInitialBrokerOnly,
 		debug:                debug,
 	}, nil
@@ -721,7 +775,7 @@ func (a *AdminClient) GetTopicMetadata(ctx context.Context, topicName string) (*
 		}
 	}
 
-	conn, err := kafka.Dial("tcp", a.broker)
+	conn, err := a.dialer.Dial("tcp", a.broker)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to broker: %w", err)
 	}
@@ -812,7 +866,7 @@ func (a *AdminClient) GetTopicConfigs(ctx context.Context, topicName string) (ma
 
 // GetClusterInfo retrieves cluster metadata
 func (a *AdminClient) GetClusterInfo(ctx context.Context) (*types.ClusterInfo, error) {
-	conn, err := kafka.Dial("tcp", a.broker)
+	conn, err := a.dialer.Dial("tcp", a.broker)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to broker: %w", err)
 	}

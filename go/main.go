@@ -39,8 +39,25 @@ func main() {
 	dnsMapFlag := flag.String("dns-map", "", "Custom DNS mappings: hostname1=ip1,hostname2=ip2 (e.g., broker-1.svc.cluster.local=10.227.1.111)")
 	flag.BoolVar(&params.Debug, "debug", false, "Enable debug output")
 	showTiming := flag.Bool("timing", false, "Show timing/profiling information for lag calculation and exit")
+	flag.StringVar(&params.SASLMechanism, "sasl-mechanism", "", "SASL mechanism: plain, scram-sha-256, or scram-sha-512 (env: KAFKATOP_SASL_MECHANISM)")
+	flag.StringVar(&params.SASLUsername, "sasl-username", "", "SASL username (env: KAFKATOP_SASL_USERNAME)")
+	flag.StringVar(&params.SASLPassword, "sasl-password", "", "SASL password (prefer env KAFKATOP_SASL_PASSWORD to keep it out of the process list)")
+	flag.BoolVar(&params.TLSEnabled, "tls", false, "Enable TLS (combine with SASL flags for SASL_SSL listeners)")
+	flag.BoolVar(&params.TLSSkipVerify, "tls-skip-verify", false, "Skip TLS certificate verification (self-signed certs, port forwarding)")
+	flag.StringVar(&params.TLSCAFile, "tls-ca-file", "", "Path to PEM file with CA certificate(s) for TLS verification")
 
 	flag.Parse()
+
+	// Environment variable fallbacks for SASL settings (flags take precedence)
+	if params.SASLMechanism == "" {
+		params.SASLMechanism = os.Getenv("KAFKATOP_SASL_MECHANISM")
+	}
+	if params.SASLUsername == "" {
+		params.SASLUsername = os.Getenv("KAFKATOP_SASL_USERNAME")
+	}
+	if params.SASLPassword == "" {
+		params.SASLPassword = os.Getenv("KAFKATOP_SASL_PASSWORD")
+	}
 
 	// Parse DNS mappings
 	params.DNSMap = make(map[string]string)
@@ -80,8 +97,22 @@ func main() {
 		}
 	}
 
+	// Build and validate authentication settings
+	auth := &kafka.AuthConfig{
+		SASLMechanism: params.SASLMechanism,
+		SASLUsername:  params.SASLUsername,
+		SASLPassword:  params.SASLPassword,
+		TLSEnabled:    params.TLSEnabled,
+		TLSSkipVerify: params.TLSSkipVerify,
+		TLSCAFile:     params.TLSCAFile,
+	}
+	if err := auth.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Create Kafka admin client
-	admin, err := kafka.NewAdminClient(params.KafkaBroker, params.UseInitialBrokerOnly, params.DNSMap, params.Debug)
+	admin, err := kafka.NewAdminClient(params.KafkaBroker, params.UseInitialBrokerOnly, params.DNSMap, params.Debug, auth)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: failed to create admin client: %v\n", err)
 		os.Exit(1)
